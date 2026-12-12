@@ -3,6 +3,7 @@ import requests
 import time
 from datetime import datetime
 from collections import defaultdict
+import math
 
 ENDPOINT = "https://info.cld.hkjc.com/graphql/base/"
 HEADERS = {
@@ -19,40 +20,38 @@ def fetch_odds(race_date, venue, race_no, odds_type):
     try:
         r = requests.post(ENDPOINT, json=payload, headers=HEADERS, timeout=10)
         data = r.json()
-        if "errors" in data:
-            return None, f"Error: {data['errors'][0].get('message')}"
-        meetings = data.get("data", {}).get("raceMeetings")
-        if not meetings:
-            return None, "No raceMeetings"
-        pools = meetings[0].get("pmPools", [])
+        if "errors" in data or not data.get("data", {}).get("raceMeetings"):
+            return None
+        pools = data["data"]["raceMeetings"][0].get("pmPools", [])
         for pool in pools:
             if pool.get("oddsType") == odds_type:
-                odds = {node["combString"]: float(node["oddsValue"]) for node in pool.get("oddsNodes", []) if node.get("oddsValue")}
-                return odds, f"OK — {len(odds)} items, updated {pool.get('lastUpdateTime')}"
-        return None, "Pool not found"
-    except Exception as e:
-        return None, str(e)
+                return {node["combString"]: float(node["oddsValue"]) for node in pool.get("oddsNodes", []) if node.get("oddsValue")}
+        return None
+    except:
+        return None
 
-st.set_page_config(page_title="HKJC Debug", layout="wide")
-st.title("HKJC Debug — Check Data")
+def calculate_scores(history, longshot_divisor=10):
+    scores = {}
+    late_drifters = set()
+    for key, values in history.items():
+        if len(values) < 2:
+            continue
+        probs = [1.0 / max(v, 0.1) for v in values]
+        changes = [probs[j] - probs[j-1] for j in range(1, len(probs))]
+        start_odds = values[0]
+        n = len(changes)
+        weighted_sum = 0.0
+        weight_total = 0.0
+        for idx, c in enumerate(changes):
+            recency = math.exp((idx - (n - 1)) * 0.3)
+            base_weight = (1.5 + min(start_odds / longshot_divisor, 3.0)) if c > 0 else 3.0
+            w = base_weight * recency
+            weighted_sum += c * w
+            weight_total += w
+            if idx >= n - 3 and c < -0.01:
+                late_drifters.add(key)
+        scores[key] = weighted_sum / weight_total if weight_total else 0
+    return scores, late_drifters
 
-col1, col2, col3 = st.columns(3)
-with col1:
-    race_date = st.text_input("Date", "2026-12-13")
-with col2:
-    venue = st.selectbox("Venue", ["ST", "HV"])
-with col3:
-    race_no = st.number_input("Race", 1, 12, 1)
-
-if st.button("Fetch Once"):
-    st.subheader("WIN")
-    win, msg = fetch_odds(race_date, venue, race_no, "WIN")
-    st.write(msg)
-    if win:
-        st.json(dict(sorted(win.items())[:10]))
-
-    st.subheader("Quinella")
-    qin, msg = fetch_odds(race_date, venue, race_no, "QIN")
-    st.write(msg)
-    if qin:
-        st.json(dict(list(qin.items())[:10]))
+st.set_page_config(page_title="HKJC Combined", layout="wide")
+st.title("HKJC WIN 
